@@ -124,7 +124,7 @@ and can be overridden per-host or via `--extra-vars`. The important ones:
 | `mattermost_edge_enabled` | `false` | deploy the Caddy TLS edge on ports 80/443 |
 | `mattermost_edge_external_network` | `""` | external Docker network to join for a containerized reverse proxy |
 | `mattermost_bind_address` / `mattermost_http_port` | `127.0.0.1` / `8065` | where the app is published on the host (reverse-proxy target) |
-| `mattermost_image_tag` | pinned ESR | Mattermost version; bump deliberately |
+| `mattermost_image_tag` | pinned ESR + `@sha256:` digest | Mattermost version and immutable digest; bump deliberately |
 | `mattermost_image_pull_timeout` | `900` | seconds allowed for pulling missing images; a stalled registry fails the deploy instead of hanging it |
 | `mattermost_push_notifications_enabled` | `true` | mobile push notifications for the official apps |
 | `mattermost_push_notification_mode` | `tpns` | `tpns` (free, no SLA), `hpns` (licensed servers), or `custom` |
@@ -176,9 +176,13 @@ never changes production.
 
 ## Operations
 
-- **Upgrade Mattermost**: bump `mattermost_image_tag` (prefer
-  [ESR versions](https://docs.mattermost.com/product-overview/release-policy.html)),
-  commit, run the deploy script again. Compose recreates only changed containers.
+- **Upgrade Mattermost (or Postgres/Caddy)**: update the tag and `@sha256:`
+  OCI index digest in `roles/mattermost/defaults/main.yml` (prefer
+  [ESR versions](https://docs.mattermost.com/product-overview/release-policy.html)
+  for Mattermost; resolve the index digest with e.g.
+  `docker buildx imagetools inspect <image>:<tag>`), commit, and run the deploy
+  script again. Compose pulls the new digest and recreates only changed
+  containers.
 - **Re-deploy / reconcile**: the playbook is idempotent — re-run it any time.
 - **Drift check**: `scripts/deploy-local.sh --host <server> --mode check` — expected
   result is no changes.
@@ -204,7 +208,8 @@ never changes production.
 - PostgreSQL is reachable only from the compose network; the app binds to loopback
   unless the TLS edge is enabled.
 - Containers run with `no-new-privileges`, PID limits, memory caps, and a read-only
-  root filesystem where possible; images are version-pinned.
+  root filesystem where possible; images are pinned by immutable `sha256` digest
+  (enforced both in CI/pre-commit and before deploy).
 - The rendered `/opt/mattermost/.env` (contains the DB password) is `0600 root:root`.
 - `gitleaks` and `detect-private-key` run in pre-commit and CI to keep credentials
   out of the history.

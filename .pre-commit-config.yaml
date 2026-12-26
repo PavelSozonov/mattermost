@@ -46,3 +46,17 @@ repos:
         additional_dependencies: [pyyaml==6.0.3]
         types_or: [python, shell, yaml, dockerfile]
         verbose: true
+      - id: check-image-digests
+        name: container image digest pins
+        entry: python3 scripts/check-image-digests.py
+        language: python
+        additional_dependencies: [pyyaml==6.0.3]
+        files: ^(roles/mattermost/|scripts/.*image.digests.*\.py)
+        pass_filenames: false
+      - id: test-image-digests
+        name: container image digest pin tests
+        entry: python3 -m unittest scripts/test_check_image_digests.py
+        language: python
+        additional_dependencies: [pyyaml==6.0.3]
+        files: ^(roles/mattermost/|scripts/.*image.digests.*\.py)
+        pass_filenames: false
