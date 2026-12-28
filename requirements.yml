@@ -1,4 +1,9 @@
 ---
 collections:
-  - name: community.docker
-    version: ">=3.10.0,<5.0.0"
+  # Installed from GitHub commits to avoid depending on galaxy.ansible.com.
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: b57a86b165807b54f49988e11a8e2a053f575c37 # 4.8.11
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f # 1.1.5
