@@ -1,5 +1,6 @@
 # Managed by Ansible — local edits will be overwritten on the next deploy.
 # All values come from the .env file next to this file.
+# *_IMAGE_TAG values carry <tag>@sha256:<digest> (enforced by the role).
 services:
   postgres:
     image: postgres:${POSTGRES_IMAGE_TAG}

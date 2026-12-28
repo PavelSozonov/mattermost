@@ -21,6 +21,19 @@
       the custom mode also requires mattermost_push_notification_server
     quiet: true
 
+- name: Assert that container images are pinned by sha256 digest
+  ansible.builtin.assert:
+    that:
+      - mattermost_image is match('^[^@\s]+\Z')
+      - mattermost_image_tag is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}\Z')
+      - mattermost_postgres_image_tag is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}\Z')
+      - mattermost_caddy_image_tag is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}\Z')
+    fail_msg: >-
+      Container image tags must include an immutable @sha256:<64-hex> digest
+      (for example, 11.7.15@sha256:...) so mutable tags cannot be resolved
+      from a shared local Docker image store
+    quiet: true
+
 - name: Create base directory
   ansible.builtin.file:
     path: "{{ mattermost_base_dir }}"
@@ -117,9 +130,10 @@
 
 # `docker compose up` has no limit on the image pull it performs, so a
 # stalled registry would hang the deploy indefinitely. Missing images are
-# pulled in a separate, time-bounded step first. The policy matches what `up`
-# does on its own (an image is pulled only when absent), so a tag that moved
-# upstream (postgres 16-alpine) does not recreate a running service.
+# pulled in a separate, time-bounded step first. Because every image is pinned
+# by sha256 digest, `missing` fetches the exact digest whenever it is absent
+# locally (ignoring any locally re-tagged mutable tag on a shared Docker
+# daemon) and avoids recreating running services on repeated deploys.
 - name: Pull missing images
   community.docker.docker_compose_v2_pull:
     project_src: "{{ mattermost_base_dir }}"
