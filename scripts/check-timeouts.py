@@ -9,12 +9,12 @@
 
 Rules (every finding is a warning; --strict turns findings into exit 1):
 
-* curl         `curl` without `--max-time` / `-m`;
+* curl         `curl` without `--max-time` / `-m` or a common time limit;
 * job-timeout  a GitHub Actions job without `timeout-minutes` (a job that
                calls a reusable workflow cannot carry one and is skipped);
-* ssh          `ssh` / `scp` / `sftp` without `-o ConnectTimeout=...`;
+* ssh          `ssh` / `scp` / `sftp` without `-o ConnectTimeout=...` or a common time limit;
 * rsync        `rsync` to a remote without `--timeout` (or ConnectTimeout in
-               its `-e` / `--rsh` command);
+               its `-e` / `--rsh` command), or a common time limit;
 * docker-pull  `docker pull`, `docker image pull`, `docker compose pull`,
                `docker-compose pull` without a time limit;
 * git-clone    `git clone` without a time limit (`timeout N`, or
@@ -49,8 +49,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+import math
+import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -68,6 +71,10 @@ WRAPPERS = {"sudo", "exec", "command", "nice", "nohup", "time", "env", "stdbuf",
 CONTROL = {"if", "then", "else", "elif", "do", "while", "until", "fi", "done", "!", "{", "}"}
 CASE_LABEL = re.compile(r"^\s*[^\s()$=;&|]+\)")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+TIMEOUT_VAR = re.compile(
+    r'^(?:"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})[smhd]?"'
+    r"|(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})[smhd]?)$"
+)
 # A clone from a local path (a test fixture, a bare repository on disk) does
 # not touch the network.
 LOCAL_SOURCE = re.compile(r"^(?:/|\.|~|file://|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/)")
@@ -178,6 +185,19 @@ def simple_commands(words: list[str]) -> list[list[str]]:
     return out
 
 
+def _positive_duration(value: str) -> bool:
+    """A known finite timeout or shell variable; GNU timeout disables a zero duration."""
+    if TIMEOUT_VAR.fullmatch(value):
+        return True
+    if value[-1:] in ("s", "m", "h", "d"):
+        value = value[:-1]
+    try:
+        duration = float(value)
+    except ValueError:
+        return False
+    return math.isfinite(duration) and duration > 0
+
+
 def _strip_wrappers(words: list[str]) -> tuple[list[str], bool, dict[str, str]]:
     """Command words without assignments and wrappers; limited by `timeout`?"""
     env: dict[str, str] = {}
@@ -192,10 +212,14 @@ def _strip_wrappers(words: list[str]) -> tuple[list[str], bool, dict[str, str]]:
             env[k] = v
             i += 1
         elif w == "timeout" or w == "gtimeout":
-            limited = True
             i += 1
-            while i < len(words) and words[i].startswith("-"):
+            while i < len(words) and words[i].startswith("-") and not re.match(r"^-\d", words[i]):
+                if words[i] == "--":
+                    i += 1
+                    break
                 i += 2 if words[i] in ("-s", "-k", "--signal", "--kill-after") else 1
+            if i < len(words):
+                limited = limited or _positive_duration(words[i])
             i += 1  # the duration
         elif w in WRAPPERS:
             i += 1
@@ -223,19 +247,21 @@ def judge_command(words: list[str], limited: bool = False) -> tuple[str, str] | 
         return None
     cmd, args = Path(words[0]).name, words[1:]
     if cmd == "curl":
-        if not _has_opt(args, "--max-time", "m"):
+        if not limited and not _has_opt(args, "--max-time", "m"):
             return "curl", "curl without --max-time / -m"
     elif cmd in ("ssh", "scp", "sftp"):
         if "-G" in args or "-V" in args:  # prints the config or version, no connection
             return None
-        if not any("ConnectTimeout" in a for a in args):
+        if not limited and not any("ConnectTimeout" in a for a in args):
             return "ssh", f"{cmd} without -o ConnectTimeout=..."
     elif cmd == "rsync":
         remote = any(
             not a.startswith("-") and (re.match(r"^[^/=]*:", a) or a.startswith("rsync://"))
             for a in args
         )
-        if remote and not (_has_opt(args, "--timeout") or any("ConnectTimeout" in a for a in args)):
+        if remote and not (
+            limited or _has_opt(args, "--timeout") or any("ConnectTimeout" in a for a in args)
+        ):
             return "rsync", "rsync to a remote without --timeout"
     elif cmd in ("docker", "podman", "docker-compose"):
         sub = [a for a in args if not a.startswith("-")]
@@ -422,7 +448,12 @@ def _steps(steps_node, path: str, marks: set[int]) -> list[Finding]:
         if not isinstance(run, yaml.ScalarNode):
             continue
         _, t = _get(step, "timeout-minutes")
-        out += scan_shell(run.value, path, _scalar_start(run), limited=t is not None, marks=marks)
+        limited = (
+            isinstance(t, yaml.ScalarNode)
+            and t.tag == "tag:yaml.org,2002:int"
+            and re.fullmatch(r"\+?0*[1-9][0-9]*", t.value) is not None
+        )
+        out += scan_shell(run.value, path, _scalar_start(run), limited=limited, marks=marks)
     return out
 
 
@@ -520,12 +551,63 @@ def kind(path: Path, text: str) -> str | None:
     return None
 
 
-def scan_file(path: Path, shown: str | None = None) -> list[Finding]:
-    shown = shown or str(path)
+def _read_text_nofollow(path: Path, max_bytes: int = 2_000_000) -> str | None:
     try:
-        text = path.read_text(encoding="utf-8")
+        st0 = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(st0.st_mode) or not stat.S_ISREG(st0.st_mode):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+                return None
+            chunks: list[bytes] = []
+            size = 0
+            while chunk := os.read(fd, 65536):
+                size += len(chunk)
+                if size > max_bytes:
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks).decode("utf-8")
+        finally:
+            os.close(fd)
     except (OSError, UnicodeDecodeError):
-        return []
+        return None
+
+
+def _has_symlink_component(root_real: Path, path: Path) -> bool:
+    try:
+        rel = path.relative_to(root_real)
+    except ValueError:
+        return True
+    if ".." in rel.parts:
+        return True
+    cur = root_real
+    for part in rel.parts:
+        cur = cur / part
+        try:
+            if stat.S_ISLNK(cur.lstat().st_mode):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def scan_file(path: Path, shown: str | None = None, *, nofollow: bool = False) -> list[Finding]:
+    shown = shown or str(path)
+    if nofollow:
+        text = _read_text_nofollow(path)
+        if text is None:
+            return []
+    else:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return []
     scan = {
         "python": scan_python,
         "yaml": scan_yaml,
@@ -543,7 +625,17 @@ def scan_file(path: Path, shown: str | None = None) -> list[Finding]:
 
 def tracked(root: Path) -> list[Path]:
     out = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"],
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "ls-files",
+            "-z",
+        ],
         capture_output=True,
         text=True,
         check=True,
@@ -553,10 +645,18 @@ def tracked(root: Path) -> list[Path]:
 
 
 def scan_tree(root: Path) -> list[Finding]:
+    root_real = root.resolve()
     out = []
-    for p in tracked(root):
+    for p in tracked(root_real):
+        if _has_symlink_component(root_real, p):
+            continue
+        try:
+            if not p.resolve().is_relative_to(root_real):
+                continue
+        except OSError:
+            continue
         if p.is_file():
-            out += scan_file(p, str(p.relative_to(root)))
+            out += scan_file(p, str(p.relative_to(root_real)), nofollow=True)
     return out
 
 
