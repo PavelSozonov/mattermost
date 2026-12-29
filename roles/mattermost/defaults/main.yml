@@ -13,7 +13,7 @@ mattermost_postgres_password: ""
 # Support Releases (ESR).
 mattermost_image: mattermost/mattermost-team-edition
 # ESR, supported until 2027-05-15
-mattermost_image_tag: "11.7.15@sha256:67938fbc3da23aa6372f967bdb90e0f38d327086df79d4059193ca15082202d3"
+mattermost_image_tag: "11.7.17@sha256:e0aff1abb7a1edcdb692cf541dc11ac74757707bab061de9974f910e4b6a1d96"
 mattermost_postgres_image_tag: "16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
 mattermost_caddy_image_tag: "2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 
